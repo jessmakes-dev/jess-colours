@@ -115,9 +115,9 @@ V.home = () => `
 <div style="text-align:center">${label("Outfits. Layers. Little colour moments.", BLUE, -2)}</div>
 
 <div class="card" id="wxCard" style="--r:0">
-  <h2>Today in Melbourne</h2>
-  <p class="sub">What layer the day needs, from the forecast.</p>
-  <div id="wx"><p class="small">Checking the forecast…</p></div>
+  <h2>What's the weather doing?</h2>
+  <p class="sub">The Bureau's forecast, and the layer it calls for.</p>
+  <div id="wx"><p class="small">Getting the Bureau's forecast…</p></div>
 </div>
 
 <div class="card">
@@ -324,7 +324,7 @@ function route() {
   $$("nav.bar a").forEach(a => { if (a.dataset.nav === NAVMAP[v]) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   window.scrollTo(0, 0);
   if (sheet.classList.contains("on")) closeSheet();
-  if (v === "layers") renderWx();
+  if (v === "layers" || v === "home") renderWx();
 }
 addEventListener("hashchange", route);
 
@@ -411,40 +411,110 @@ function shuffle(o = occ) {
 $("#shuffleBtn").onclick = () => shuffle();
 $("#shuffleBtn2").onclick = () => shuffle(lookFilter === "work" || lookFilter === "off" || lookFilter === "dinner" ? lookFilter : "any");
 
-/* ---------- weather ---------- */
-const WMO = c => c === 0 ? "Clear" : c <= 2 ? "Partly cloudy" : c === 3 ? "Cloudy" : c <= 48 ? "Foggy" : c <= 57 ? "Drizzle" : c <= 67 ? "Rain" : c <= 77 ? "Cold and icy" : c <= 82 ? "Showers" : "Storms";
-function classify(w) {
-  const wet = w.prob >= 60 || w.rain >= 4;
-  if (wet && w.max < 20) return "wet";
-  if (w.max < 16) return "puffer";
-  if (w.max <= 23) return "between";
+/* ---------- weather (Bureau of Meteorology, via Jess's Cloudflare helper) ---------- */
+const WX_URL = "https://jess-weather.jessica-huddy.workers.dev/";
+const CITIES = ["Melbourne", "Sydney", "Brisbane", "Perth", "Adelaide", "Hobart", "Canberra", "Darwin"];
+const STALE_H = 12;
+let wxLoc = store.get("wxLoc", "here");          // "here" or a city name
+let wxDay = 0;                                    // 0 today, 1 tomorrow
+let wxData = null, wxNote = "", wxBusy = false;
+let dayOverride = store.get("dayOverride2", {}); // { "2026-11-28": "wet" }
+const localDate = (d = new Date()) => d.toLocaleDateString("en-CA");
+const prettyDate = iso => new Date(iso + "T12:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" });
+const prettyTime = iso => new Date(iso).toLocaleString("en-AU", { hour: "numeric", minute: "2-digit", weekday: "short", day: "numeric", month: "short" });
+function classifyDay(d) {
+  const wet = (d.rainChance ?? 0) >= 60 || (d.rainMax ?? 0) >= 4;
+  const hi = d.max ?? 18;
+  if (wet && hi < 20) return "wet";
+  if (hi < 16) return "puffer";
+  if (hi <= 23) return "between";
   return "warm";
 }
-const todayKey = () => new Date().toLocaleDateString("en-CA", { timeZone: "Australia/Melbourne" });
-let wx = store.get("wx", null);
-let dayOverride = store.get("dayOverride", null);
-if (dayOverride && dayOverride.date !== todayKey()) dayOverride = null;
-async function loadWx() {
-  if (wx && wx.date === todayKey() && Date.now() - wx.at < 3 * 3600e3) return renderWx();
+function getPos() {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error("no location"));
+    navigator.geolocation.getCurrentPosition(p => res(p.coords), rej, { enableHighAccuracy: false, timeout: 12000, maximumAge: 20 * 60e3 });
+  });
+}
+async function loadWx(force) {
+  if (wxBusy) return; wxBusy = true;
+  const key = "wx2." + wxLoc;
+  const cached = store.get(key, null);
+  if (cached) { wxData = cached; }
+  if (!force && cached && Date.now() - cached.got < 30 * 60e3) { wxBusy = false; return renderWx(); }
+  wxNote = ""; renderWx(true);
   try {
-    const r = await fetch("https://api.open-meteo.com/v1/forecast?latitude=-37.81&longitude=144.96&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum&timezone=Australia%2FMelbourne&forecast_days=1");
-    if (!r.ok) throw 0;
+    let q;
+    if (wxLoc === "here") {
+      try { const c = await getPos(); q = `lat=${c.latitude.toFixed(2)}&lon=${c.longitude.toFixed(2)}`; }
+      catch (e) { q = "place=melbourne"; wxNote = "Location is switched off or blocked for this app, so this is Melbourne. Turn location on to see where you are."; }
+    } else q = "place=" + wxLoc.toLowerCase();
+    const r = await fetch(WX_URL + "?" + q, { cache: "no-store" });
     const d = await r.json();
-    wx = { date: todayKey(), at: Date.now(), now: Math.round(d.current.temperature_2m), code: d.current.weather_code, max: Math.round(d.daily.temperature_2m_max[0]), min: Math.round(d.daily.temperature_2m_min[0]), prob: d.daily.precipitation_probability_max[0] ?? 0, rain: d.daily.precipitation_sum[0] ?? 0 };
-    store.set("wx", wx);
-  } catch (e) { if (!wx || wx.date !== todayKey()) wx = null; }
-  renderWx();
+    if (!d.ok) throw new Error(d.error || "no forecast");
+    d.got = Date.now(); d.note = wxNote;
+    wxData = d; store.set(key, d);
+  } catch (e) {
+    wxNote = cached ? "Couldn't reach the Bureau just now, so this is the last forecast saved on your phone." : "Couldn't reach the Bureau just now. Check your connection and tap refresh.";
+    if (cached) wxData = { ...cached, note: wxNote }; else wxData = null;
+  }
+  wxBusy = false; renderWx();
 }
-function currentDay() { return dayOverride ? dayOverride.day : wx ? classify(wx) : null; }
-function renderWx() {
-  const el = $("#wx"), day = currentDay();
-  const pick = `<p class="small" style="margin:12px 0 6px">${wx ? "Not quite right? Pick the day:" : "Couldn't get the forecast just now. Pick the day:"}</p><div class="pills">${DAY_ORDER.map(k => `<button class="pill" data-day-pick="${k}" aria-pressed="${k === day}">${DAYS[k].t.replace("The ", "").replace(" day", "")}</button>`).join("")}</div>`;
-  el.innerHTML = (wx ? `<div class="wx"><div class="temp">${wx.now}°</div><div class="meta">${WMO(wx.code)} · high ${wx.max}°, low ${wx.min}°<br>${wx.prob}% chance of rain</div></div>` : "") +
-    (day ? `<div class="wx-day" style="background:${DAYS[day].c}"><h3>${DAYS[day].t}<span class="today-tag">today</span></h3><p>${DAYS[day].b}</p></div>` : "") + pick;
-  $$("#dayNotes [data-day]").forEach(n => { const h = $("h3", n); const on = n.dataset.day === day; h.querySelector(".today-tag")?.remove(); if (on) h.insertAdjacentHTML("beforeend", '<span class="today-tag">today</span>'); });
-  const mini = $("#wxMini"); if (mini) mini.innerHTML = wx ? `<div class="temp" style="font:700 36px Bold,sans-serif">${wx.now}°</div><p class="notefont" style="margin:4px 0 0;font-size:15px">${WMO(wx.code)}, high ${wx.max}°.<br>${wx.prob}% chance of rain.</p>${day ? `<p style="margin:8px 0 0"><b style="font:700 14px Bold,sans-serif">Today: ${DAYS[day].t.toLowerCase()}</b></p>` : ""}` : `<p class="notefont" style="font-size:15px">Check the actual forecast; weather protection and warm feet get priority.</p>`;
+function pickDays(d) {
+  const today = localDate();
+  let i = d.days.findIndex(x => x.date === today); if (i < 0) i = 0;
+  return [d.days[i], d.days[i + 1]].filter(Boolean);
 }
-document.addEventListener("click", e => { const b = e.target.closest("[data-day-pick]"); if (!b) return; dayOverride = { date: todayKey(), day: b.dataset.dayPick }; store.set("dayOverride", dayOverride); renderWx(); });
+function currentDay() {
+  if (!wxData) return dayOverride[localDate()] || null;
+  const day = pickDays(wxData)[0]; if (!day) return null;
+  return dayOverride[day.date] || classifyDay(day);
+}
+function locPills() {
+  const other = wxLoc !== "here" && wxLoc !== "Melbourne";
+  return `<div class="locs" role="group" aria-label="Forecast location">
+  <button class="pill" data-loc="here" aria-pressed="${wxLoc === "here"}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.4"/></svg>Where I am</button>
+  <button class="pill" data-loc="Melbourne" aria-pressed="${wxLoc === "Melbourne"}">Melbourne</button>
+  <button class="pill" id="otherCities" aria-pressed="${other}" aria-haspopup="dialog">${other ? esc(wxLoc) : "Other"} ▾</button></div>`;
+}
+function renderWx(loading) {
+  const el = $("#wx"); if (!el) return;
+  let html = locPills();
+  if (!wxData) {
+    html += `<p class="small" style="margin:10px 0">${loading ? "Getting the Bureau's forecast…" : esc(wxNote || "No forecast yet.")}</p>`;
+  } else {
+    const days = pickDays(wxData), d = days[Math.min(wxDay, days.length - 1)];
+    const ageH = wxData.issued ? (Date.now() - new Date(wxData.issued)) / 3600e3 : 99;
+    const kind = dayOverride[d.date] || classifyDay(d);
+    html += `<div class="wx-head"><b>${esc(wxData.place)}${wxData.state ? ", " + esc(wxData.state) : ""}</b><span>${esc(prettyDate(d.date))}</span></div>
+    <div class="pills" role="group" aria-label="Day">${days.map((x, i) => `<button class="pill" data-wxday="${i}" aria-pressed="${i === wxDay}">${i ? "Tomorrow" : "Today"}</button>`).join("")}</div>
+    <div class="wx"><div class="temp">${d.max != null ? d.max + "°" : "–"}</div><div class="meta">${d.min != null ? `Low ${d.min}° · ` : ""}High ${d.max != null ? d.max + "°" : "not given"}<br>${d.rainChance != null ? d.rainChance + "% chance of rain" : ""}${d.rainMax ? ` (${d.rainMin ?? 0}–${d.rainMax} mm)` : ""}</div></div>
+    ${d.summary || d.details ? `<p class="notefont" style="margin:10px 0 0;font-size:15px"><b style="font:700 15px Bold,sans-serif;font-style:normal">${esc(d.summary || "")}</b> ${esc(d.details || "")}</p>` : ""}
+    <div class="wx-day" style="background:${DAYS[kind].c}"><h3>${DAYS[kind].t}<span class="today-tag">${wxDay ? "tomorrow" : "today"}</span></h3><p>${DAYS[kind].b}</p>${(d.rainChance ?? 0) >= 60 && kind !== "wet" ? `<p style="margin-top:8px"><b style="font:700 14px Bold,sans-serif;font-style:normal">Plus:</b> rain is likely, so pack an umbrella.</p>` : ""}</div>
+    ${ageH > STALE_H ? `<p class="stale">Heads up: this forecast was issued ${Math.round(ageH)} hours ago, so it may be out of date.</p>` : ""}
+    ${wxData.note ? `<p class="small" style="margin:10px 0 0">${esc(wxData.note)}</p>` : ""}
+    <p class="small" style="margin:12px 0 6px">Not quite right? Pick the layer:</p>
+    <div class="pills">${DAY_ORDER.map(k => `<button class="pill" data-day-pick="${k}" data-for="${d.date}" aria-pressed="${k === kind}">${DAYS[k].t.replace("The ", "").replace(" day", "")}</button>`).join("")}</div>
+    <div class="wx-src"><span>Source: Bureau of Meteorology${wxData.issued ? ` · issued ${esc(prettyTime(wxData.issued))}` : ""}</span><button class="refresh" id="wxRefresh" aria-label="Refresh forecast">${loading ? "…" : "↻"}</button></div>`;
+  }
+  el.innerHTML = html;
+  const day = currentDay();
+  $$("#dayNotes [data-day]").forEach(n => { const h = $("h3", n); h.querySelector(".today-tag")?.remove(); if (n.dataset.day === day) h.insertAdjacentHTML("beforeend", '<span class="today-tag">today</span>'); });
+  const mini = $("#wxMini");
+  if (mini) {
+    const t = wxData && pickDays(wxData)[0];
+    mini.innerHTML = t ? `<div style="font:700 36px Bold,sans-serif">${t.max != null ? t.max + "°" : "–"}</div><p class="notefont" style="margin:4px 0 0;font-size:15px">${esc(wxData.place)} today${t.rainChance != null ? `, ${t.rainChance}% chance of rain` : ""}.<br>${esc(t.summary || "")}</p>${day ? `<p style="margin:8px 0 0"><b style="font:700 14px Bold,sans-serif">Today: ${DAYS[day].t.toLowerCase()}</b></p>` : ""}<p class="small" style="margin:6px 0 0">Bureau of Meteorology</p>` : `<p class="notefont" style="font-size:15px">Check the actual forecast; weather protection and warm feet get priority.</p>`;
+  }
+}
+document.addEventListener("click", e => {
+  const p = e.target.closest("[data-day-pick]");
+  if (p) { dayOverride[p.dataset.for] = p.dataset.dayPick; const keep = {}; Object.keys(dayOverride).filter(k => k >= localDate()).forEach(k => keep[k] = dayOverride[k]); dayOverride = keep; store.set("dayOverride2", dayOverride); return renderWx(); }
+  const dd = e.target.closest("[data-wxday]"); if (dd) { wxDay = +dd.dataset.wxday; return renderWx(); }
+  const l = e.target.closest("[data-loc]");
+  if (l) { wxLoc = l.dataset.loc; wxDay = 0; store.set("wxLoc", wxLoc); if (sheet.classList.contains("on")) closeSheet(); return loadWx(); }
+  if (e.target.closest("#wxRefresh")) return loadWx(true);
+  if (e.target.closest("#otherCities")) openSheet(`<div class="kicker">FORECAST FOR</div><h2 id="sheetTitle" style="font-size:24px;margin-bottom:14px">Other cities</h2><div class="citylist">${CITIES.filter(c => c !== "Melbourne").map(c => `<button data-loc="${c}" aria-pressed="${wxLoc === c}">${c}</button>`).join("")}</div>`);
+});
 
 /* ---------- tips + tile wobble ---------- */
 let tipI = -1;

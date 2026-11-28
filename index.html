@@ -120,6 +120,16 @@ section[data-view]{display:none}section[data-view].on{display:block;animation:po
 .wx-day{margin-top:12px;background:var(--blue);border:1.4px solid var(--ink);border-radius:10px;padding:12px}
 .wx-day h3{font-size:16px;margin-bottom:4px}
 .wx-day p{margin:0;font:italic 15px/1.45 Note,sans-serif}
+.locs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 4px}
+.locs .pill{min-height:42px;padding:8px 11px;font-size:13px}
+.wx-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin:6px 0 8px}
+.wx-head b{font:700 18px/1.2 Bold,sans-serif}.wx-head span{font:italic 14px Note,sans-serif;color:var(--muted)}
+.wx-src{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px;padding-top:10px;border-top:1px solid var(--rule);font:12.5px/1.35 Body,sans-serif;color:var(--muted)}
+.refresh{flex:none;width:44px;height:44px;border:1.4px solid var(--ink);border-radius:50%;background:#fff;font:700 20px/1 Bold,sans-serif;cursor:pointer}
+.stale{margin:10px 0 0;padding:10px 12px;background:#F6E2A8;border:1.4px solid var(--ink);border-radius:10px;font:700 13.5px/1.35 Bold,sans-serif}
+.citylist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.citylist button{min-height:52px;border:1.4px solid var(--ink);border-radius:12px;background:#fff;box-shadow:3px 3px 0 var(--ink);font:700 15px Bold,sans-serif;cursor:pointer}
+.citylist button[aria-pressed=true]{background:var(--ink);color:#fff}
 .today-tag{display:inline-block;background:var(--burg);color:#fff;font:700 11.5px/1 Bold,sans-serif;padding:5px 8px;border-radius:6px;margin-left:6px;vertical-align:2px}
 
 /* outfit cards */
